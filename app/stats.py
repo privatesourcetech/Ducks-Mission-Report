@@ -1,0 +1,241 @@
+"""Turn DMR report files (schema 2) into the data the page draws.
+
+Format: Tools/DMR/FORMAT.md in the DUCKS DCS repository.
+"""
+
+import json
+from collections import defaultdict
+from pathlib import Path
+
+AIR = ("plane", "helicopter")
+
+
+def read_records(path):
+    """All records that parse; bad lines are skipped, as FORMAT.md asks."""
+    records = []
+    for line in Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and "type" in record:
+            records.append(record)
+    return records
+
+
+def counter():
+    return defaultdict(int)
+
+
+def bundle():
+    """Everything counted for one pilot, or for the whole team, in one report."""
+    return {
+        "t": counter(), "prey": counter(), "threats": counter(),
+        "weapons": defaultdict(counter), "rides": defaultdict(counter), "bases": defaultdict(counter),
+    }
+
+
+def identities(files):
+    """Pilots are their ucid; each is shown under the latest name they used."""
+    latest, ids = {}, []
+    for records in files:
+        by_name = {}
+        for record in records:
+            if record["type"] == "roster":
+                for p in record.get("players", []):
+                    key = p.get("ucid") or p.get("name")
+                    by_name[p.get("name")] = key
+                    latest[key] = p.get("name")
+        ids.append(by_name)
+    # Single player has an empty roster, so also take names from the records (FORMAT.md).
+    known = {name: key for by_name in ids for name, key in by_name.items()}
+    for records, by_name in zip(files, ids):
+        for record in records:
+            name = record.get("player")
+            if name and name not in by_name:
+                by_name[name] = known.setdefault(name, name)
+                latest.setdefault(by_name[name], name)
+    aliases = [{name: latest[key] for name, key in by_name.items()} for by_name in ids]
+    return aliases, list(latest.values())
+
+
+def parse_report(path, records, alias, hit_ids):
+    rosters = sorted((r for r in records if r["type"] == "roster"), key=lambda r: r.get("t", 0))
+    shown = lambda name: alias.get(name, name)
+
+    def crew_of(name, t):
+        """[(player, seat)] aboard the aircraft whose front-seat player is `name`."""
+        latest = []
+        for roster in rosters:
+            if roster.get("t", 0) > t and latest:
+                break
+            if any(p.get("name") == name for p in roster.get("players", [])):
+                latest = roster["players"]
+        me = next((p for p in latest if p.get("name") == name), None)
+        if not me:
+            return [(shown(name), 1)]
+        return [(shown(p["name"]), p.get("seat", 1)) for p in latest if p.get("unitId") == me.get("unitId")]
+
+    def with_crew(names):
+        """The recorder lists front-seat players only, so add whoever flew with them."""
+        everyone = set()
+        for name in names:
+            everyone.add(shown(name))
+            for roster in rosters:
+                seats = roster.get("players", [])
+                units = {p.get("unitId") for p in seats if p.get("name") == name}
+                everyone.update(shown(p["name"]) for p in seats if p.get("unitId") in units)
+        return sorted(everyone)
+
+    report = {
+        "file": Path(path).name, "sessionId": None, "time": None, "theater": None,
+        "mission": None, "result": None, "start": records[0].get("t", 0),
+        "end": records[-1].get("t", 0),
+        "players": [], "objectives": [], "events": [], "crews": {},
+        "team": bundle(), "pilots": defaultdict(bundle),
+    }
+    team = report["team"]
+    flyers = set()
+
+    for r in records:
+        kind, t = r["type"], r.get("t", 0)
+        if kind in ("report_start", "mission_script_start"):
+            report["theater"] = r.get("theater") or report["theater"]
+            report["time"] = r.get("time") or report["time"]
+        elif kind == "mission_start":
+            report["mission"], report["start"] = r.get("mission"), t
+            report["result"] = "unfinished"
+            flyers.update(r.get("players", []))
+        elif kind == "mission_end":
+            report["result"], report["end"] = r.get("result", "unfinished"), t
+            flyers.update(r.get("players", []))
+        elif kind == "objective":
+            done = r.get("result") == "completed"
+            names = (r.get("contributors") if done else None) or r.get("players", [])
+            credit = with_crew(names)
+            report["objectives"].append(
+                {"t": t, "name": r.get("name"), "result": r.get("result"), "credit": credit})
+            key = "objDone" if done else "objFailed"
+            team["t"][key] += 1
+            for name in credit:
+                report["pilots"][name]["t"][key] += 1
+        if "player" not in r:
+            continue
+
+        flyers.add(r["player"])
+        crew = crew_of(r["player"], t)
+        names = [name for name, _ in crew]
+        aircraft = r.get("aircraft", "Unknown")
+        add, ride, prey, threat, weapon, base = counter(), counter(), None, None, None, None
+        place_type = r.get("placeType")
+
+        if kind == "enter":
+            add["sorties"] = 1
+        elif kind == "takeoff":
+            add["takeoffs"] = ride["takeoffs"] = 1
+            if r.get("place"):
+                base = (f"{r['place']}|{place_type or ''}", "takeoffs")
+        elif kind == "safe_landing":
+            add["safeLandings"] = 1
+            if r.get("place"):
+                base = (f"{r['place']}|{place_type or ''}", "landings")
+                if place_type in ("carrier", "farp"):
+                    add[place_type + "Landings"] = 1
+            else:
+                add["fieldLandings"] = 1
+        elif kind == "flight":
+            add["airSeconds"] = ride["airSeconds"] = r.get("airSeconds", 0)
+            add["meters"] = r.get("meters", 0)
+        elif kind == "shot":
+            add["shots"] = 1
+            weapon = (r.get("weapon", "?"), "shots")
+        elif kind == "gun":
+            add["rounds"] = r.get("rounds", 0)
+        elif kind == "hit":
+            # one weapon can hit many things, and can land after its report file closed
+            if r.get("kind") == "gun":
+                add["gunHits"] = 1
+            elif r.get("weaponId") not in hit_ids:
+                hit_ids.add(r.get("weaponId"))
+                add["hits"] = 1
+                weapon = (r.get("weapon", "?"), "hits")
+        elif kind == "kill":
+            target = r.get("target", {})
+            friendly = bool(target.get("friendly"))
+            if friendly:
+                add["friendly"] = 1
+            else:
+                add["air" if target.get("category") in AIR else "ground"] = 1
+                ride["kills"] = 1
+                prey = target.get("type", "Unknown")
+                if r.get("kind") == "gun":
+                    add["gunKills"] = 1
+                else:
+                    weapon = (r.get("weapon", "?"), "kills")
+            report["events"].append({
+                "t": t, "type": "kill", "crew": names, "weapon": r.get("weapon") or r.get("kind"),
+                "target": target.get("type", "Unknown"), "friendly": friendly,
+            })
+        elif kind == "death":
+            add["deaths"] = ride["deaths"] = 1
+            add["ejections"] = int(r.get("cause") == "ejected")
+            threat = r.get("by", {}).get("type")
+            report["events"].append(
+                {"t": t, "type": "death", "crew": names, "cause": r.get("cause"), "by": threat})
+
+        for stats, seat in [(team, None)] + [(report["pilots"][n], s) for n, s in crew]:
+            for key, value in add.items():
+                stats["t"][key] += value
+            if prey:
+                stats["prey"][prey] += 1
+            if threat:
+                stats["threats"][threat] += 1
+            if weapon:
+                stats["weapons"][weapon[0]][weapon[1]] += 1
+            if base:
+                stats["bases"][base[0]][base[1]] += 1
+            if seat:
+                for key, value in ride.items():
+                    stats["rides"][f"{aircraft}|{seat}"][key] += value
+
+        if len(crew) > 1:
+            record = report["crews"].setdefault(" + ".join(sorted(names)), counter())
+            record["takeoffs"] += add["takeoffs"]
+            record["kills"] += add["air"] + add["ground"]
+            record["deaths"] += add["deaths"]
+
+    if report["mission"] and report["result"] != "start_failed":
+        report["players"] = with_crew(flyers)
+        for stats in [team] + [report["pilots"][n] for n in report["players"]]:
+            stats["t"]["missions"] += 1
+            if report["result"] in ("completed", "failed", "aborted"):
+                stats["t"][report["result"]] += 1
+    else:
+        report["mission"] = None  # freeflight: flight stats count, the logbook does not
+
+    return report
+
+
+def load(folder):
+    """Everything in `folder`. A file that cannot be used is listed in `skipped`, not fatal."""
+    paths, files, skipped = [], [], []
+    # name order = session, then file number
+    for path in sorted(Path(folder).glob("*.jsonl")):
+        try:
+            records = read_records(path)
+            identities([records])
+            parse_report(path, records, {}, set())  # trial run: a damaged file fails here
+        except Exception:
+            skipped.append(path.name)
+            continue
+        paths.append(path)
+        files.append(records)
+    aliases, pilots = identities(files)
+    reports, hit_ids = [], defaultdict(set)
+    for path, records, alias in zip(paths, files, aliases):
+        session = next((r.get("sessionId") for r in records if r["type"] == "report_start"), None)
+        session = session or path.name
+        report = parse_report(path, records, alias, hit_ids[session])
+        report["sessionId"] = session
+        reports.append(report)
+    return {"pilots": pilots, "reports": reports, "skipped": skipped}

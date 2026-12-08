@@ -1,0 +1,13 @@
+# TrueNAS: Apps > Discover > Custom App > Install via YAML
+services:
+  dmr:
+    image: ghcr.io/privatesourcetech/ducks-mission-report:latest
+    pull_policy: always
+    container_name: dmr
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "8110:8080"
+    volumes:
+      # Drop dmr-*.jsonl report files here, then press Scan. The app only reads it.
+      - /mnt/Apps/My_App_Dataset/dmr/reports:/reports:ro

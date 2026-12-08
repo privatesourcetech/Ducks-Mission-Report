@@ -1,0 +1,6 @@
+__pycache__/
+# Real report files, and pages built from them, hold player names (and ids).
+data/
+reports/
+*.jsonl
+mockup/*.html

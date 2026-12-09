@@ -59,7 +59,7 @@ def identities(files):
     return aliases, list(latest.values())
 
 
-def parse_report(path, records, alias, hit_ids):
+def parse_report(path, records, alias, unscored):
     rosters = sorted((r for r in records if r["type"] == "roster"), key=lambda r: r.get("t", 0))
     shown = lambda name: alias.get(name, name)
 
@@ -149,16 +149,24 @@ def parse_report(path, records, alias, hit_ids):
         elif kind == "shot":
             add["shots"] = 1
             weapon = (r.get("weapon", "?"), "shots")
+            # DCS sometimes gives a shot no id, so those are matched by shooter and weapon
+            key = r.get("weaponId") or (r.get("unitId"), r.get("weapon"))
+            unscored[key].append(r.get("weapon", "?"))
         elif kind == "gun":
             add["rounds"] = r.get("rounds", 0)
         elif kind == "hit":
-            # one weapon can hit many things, and can land after its report file closed
             if r.get("kind") == "gun":
                 add["gunHits"] = 1
-            elif r.get("weaponId") not in hit_ids:
-                hit_ids.add(r.get("weaponId"))
-                add["hits"] = 1
-                weapon = (r.get("weapon", "?"), "hits")
+            elif r.get("target", {}).get("type") != "WIRE":
+                # Only a recorded shot can score, and only once: one weapon can hit many
+                # things, and cannon shells and fragments arrive as hits with no shot.
+                # The shot may be in an earlier report file of the same session.
+                key = r.get("weaponId")
+                if key not in unscored:
+                    key = (r.get("unitId"), r.get("weapon"))
+                if unscored.get(key):
+                    add["hits"] = 1
+                    weapon = (unscored[key].pop(), "hits")
         elif kind == "kill":
             target = r.get("target", {})
             friendly = bool(target.get("friendly"))
@@ -243,7 +251,7 @@ def load(folder):
         try:
             records = read_records(path)
             identities([records])
-            parse_report(path, records, {}, set())  # trial run: a damaged file fails here
+            parse_report(path, records, {}, defaultdict(list))  # trial run: a damaged file fails here
         except Exception:
             skipped.append(path.name)
             continue
@@ -251,11 +259,11 @@ def load(folder):
     kept, duplicates = drop_duplicates(usable)
     paths, files = [p for p, _ in kept], [r for _, r in kept]
     aliases, pilots = identities(files)
-    reports, hit_ids = [], defaultdict(set)
+    reports, unscored = [], defaultdict(lambda: defaultdict(list))
     for path, records, alias in zip(paths, files, aliases):
         session = next((r.get("sessionId") for r in records if r["type"] == "report_start"), None)
         session = session or path.name
-        report = parse_report(path, records, alias, hit_ids[session])
+        report = parse_report(path, records, alias, unscored[session])
         report["sessionId"] = session
         reports.append(report)
     return {"pilots": pilots, "reports": reports, "skipped": skipped, "duplicates": duplicates}

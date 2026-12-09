@@ -50,6 +50,20 @@ class StatsTest(unittest.TestCase):
         t = self.tally(data, "Zed Tester")
         self.assertEqual((t["shots"], t["hits"], t["air"], t["completed"]), (2, 1, 1, 1))
 
+    def test_only_recorded_shots_can_hit(self):
+        def event(kind, weapon, weapon_id, target=ENEMY):
+            return {"type": kind, "t": 6, "player": "Zed Tester", "unitId": 1,
+                    "weapon": weapon, "weaponId": weapon_id, "target": target}
+        write_report(self.folder, "dmr-a.jsonl", extra=[
+            event("hit", None, "90"),  # cannon shell or fragment: no shot
+            event("hit", "AIM", "2", {"type": "WIRE", "category": "other"}),
+            event("shot", "AMRAAM", ""),  # DCS gave the shot no id
+            event("hit", "AMRAAM", "91"),
+            event("hit", "AMRAAM", "92"),
+        ])
+        t = self.tally(stats.load(self.folder), "Zed Tester")
+        self.assertEqual((t["shots"], t["hits"]), (3, 2))
+
     def test_back_seat_gets_the_same_credit(self):
         crew = [{"name": "Zed Tester", "ucid": "u1", "unitId": 7, "seat": 1},
                 {"name": "Goose", "ucid": "u2", "unitId": 7, "seat": 2}]

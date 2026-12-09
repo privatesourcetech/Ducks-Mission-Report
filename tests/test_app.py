@@ -68,6 +68,22 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len(data["reports"]), 1)
         self.assertEqual(data["skipped"], ["dmr-b.jsonl", "dmr-c.jsonl"])
 
+    def test_copies_are_counted_once(self):
+        write_report(self.folder, "dmr-a.jsonl")
+        full = (Path(self.folder) / "dmr-a.jsonl").read_text()
+        (Path(self.folder) / "copy of a.jsonl").write_text(full)
+        (Path(self.folder) / "dmr-a (1).jsonl").write_text("\n".join(full.splitlines()[:5]))  # unfinished
+        data = stats.load(self.folder)
+        self.assertEqual([r["file"] for r in data["reports"]], ["dmr-a.jsonl"])
+        self.assertEqual(data["duplicates"], ["copy of a.jsonl", "dmr-a (1).jsonl"])
+        self.assertEqual(self.tally(data, "Zed Tester")["shots"], 2)
+
+    def test_reports_that_start_alike_are_both_counted(self):
+        write_report(self.folder, "dmr-a.jsonl")
+        write_report(self.folder, "dmr-b.jsonl", extra=[{"type": "takeoff", "t": 6, "player": "Zed Tester"}])
+        data = stats.load(self.folder)
+        self.assertEqual((len(data["reports"]), data["duplicates"]), (2, []))
+
 
 class ServerTest(unittest.TestCase):
     def test_scan_picks_up_new_files(self):
@@ -83,7 +99,7 @@ class ServerTest(unittest.TestCase):
             self.assertNotIn('"Zed Tester"', get("/"))
             write_report(folder, "dmr-a.jsonl")
             self.assertNotIn('"Zed Tester"', get("/"))  # nothing changes until a scan
-            self.assertEqual(scan(), {"added": 1, "total": 1, "skipped": 0})
+            self.assertEqual(scan(), {"added": 1, "total": 1, "skipped": 0, "duplicates": 0})
             self.assertIn('"Zed Tester"', get("/"))
             self.assertEqual(scan()["added"], 0)
             with self.assertRaises(urllib.error.HTTPError):

@@ -39,8 +39,9 @@ class Library:
             data["scanned"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             blob = json.dumps(data).replace("<", "\\u003c")  # names cannot close the script tag
             self.page = TEMPLATE.read_text(encoding="utf-8").replace("/*DATA*/null", blob).encode()
-            summary = {"added": added, "total": len(files), "skipped": len(data["skipped"])}
-        print(f"scan: {summary} skipped files: {data['skipped']}", flush=True)
+            summary = {"added": added, "total": len(files), "skipped": len(data["skipped"]),
+                       "duplicates": len(data["duplicates"])}
+        print(f"scan: {summary} skipped: {data['skipped']} duplicates: {data['duplicates']}", flush=True)
         return summary
 
 

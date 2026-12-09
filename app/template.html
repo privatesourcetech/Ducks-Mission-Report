@@ -428,6 +428,7 @@ const BRAND = `<div class="brand">🦆 DUCKS<br><span>Mission Report</span></div
 // DATA.live is set by the web app; a page built by mockup/build.py has no server to ask.
 const status = DATA.live
   ? `${REPORTS.length} report files · scanned ${new Date(DATA.scanned).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}`
+    + (DATA.duplicates.length ? ` · ${DATA.duplicates.length} duplicate(s) ignored` : "")
     + (DATA.skipped.length ? ` · ${DATA.skipped.length} unreadable` : "")
   : DATA.label;
 const SCAN = `<button id="scan">⟳ Scan for reports</button><div class="dim" style="padding:4px 8px">${esc(status)}</div>`;
@@ -446,7 +447,8 @@ async function scan() {
     const answer = await fetch("scan", {method:"POST"});
     if (!answer.ok) throw new Error(answer.status);
     const found = await answer.json();
-    const bad = found.skipped ? `, ${found.skipped} unreadable` : "";
+    const bad = (found.duplicates ? `, ${found.duplicates} duplicate(s) ignored` : "")
+      + (found.skipped ? `, ${found.skipped} unreadable` : "");
     toast(found.added ? `${found.added} new report file(s)${bad}` : `No new report files${bad}`);
     setTimeout(()=>location.reload(), 1200);
   } catch (error) {

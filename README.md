@@ -6,6 +6,9 @@ results, a page per pilot, per-session awards and career badges.
 DUCKS DCS writes one report file per mission (`dmr-*.jsonl`). Put the files in the
 reports folder and press **Scan for reports**.
 
+A repeated report is counted once, whatever it is named: an exact copy, or an earlier
+unfinished copy of a fuller file.
+
 ## Run it
 
 ```

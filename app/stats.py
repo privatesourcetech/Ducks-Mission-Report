@@ -216,10 +216,29 @@ def parse_report(path, records, alias, hit_ids):
     return report
 
 
+def drop_duplicates(files):
+    """Split [(path, records)] into reports to count and names of repeats.
+
+    A repeat holds the same records as another file, or only its first part (an earlier,
+    unfinished copy). The fullest copy is counted, under its original dmr- name if there.
+    """
+    best_first = sorted(files, key=lambda f: (-len(f[1]), not f[0].name.startswith("dmr-"),
+                                              len(f[0].name), f[0].name))
+    kept, repeats, by_start = [], [], defaultdict(list)
+    for path, records in best_first:
+        seen = by_start[json.dumps(records[:1], sort_keys=True)]  # copies start alike
+        if any(other[:len(records)] == records for other in seen):
+            repeats.append(path.name)
+        else:
+            seen.append(records)
+            kept.append((path, records))
+    # name order = session, then file number
+    return sorted(kept, key=lambda f: f[0].name), sorted(repeats)
+
+
 def load(folder):
     """Everything in `folder`. A file that cannot be used is listed in `skipped`, not fatal."""
-    paths, files, skipped = [], [], []
-    # name order = session, then file number
+    usable, skipped = [], []
     for path in sorted(Path(folder).glob("*.jsonl")):
         try:
             records = read_records(path)
@@ -228,8 +247,9 @@ def load(folder):
         except Exception:
             skipped.append(path.name)
             continue
-        paths.append(path)
-        files.append(records)
+        usable.append((path, records))
+    kept, duplicates = drop_duplicates(usable)
+    paths, files = [p for p, _ in kept], [r for _, r in kept]
     aliases, pilots = identities(files)
     reports, hit_ids = [], defaultdict(set)
     for path, records, alias in zip(paths, files, aliases):
@@ -238,4 +258,4 @@ def load(folder):
         report = parse_report(path, records, alias, hit_ids[session])
         report["sessionId"] = session
         reports.append(report)
-    return {"pilots": pilots, "reports": reports, "skipped": skipped}
+    return {"pilots": pilots, "reports": reports, "skipped": skipped, "duplicates": duplicates}

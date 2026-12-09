@@ -482,14 +482,22 @@ function replay(arg) {
     wire: () => openReplay(id, r, more.join("/"))};
 }
 
-// A simple jet, nose along +X, built here so the page needs no model file.
+const JET_TURN = 90;  // degrees clockwise, turns the model if its nose does not point along the flight path
+
+// A simple jet, nose along +X, built here so the page needs no model file. Long and slim
+// with short swept wings, so the nose end is obvious from any angle.
 function jetModelUrl() {
-  const P = (x,y,z) => [x,y,z];
-  const N=P(9,0,0), T=P(-8,0,0), A=P(1,0,.8), A2=P(1,0,-.8), R=P(-5,0,7), L=P(-5,0,-7), B=P(-6,0,2), B2=P(-6,0,-2),
-        C=P(-1,0,0), top=P(0,1.2,0), low=P(0,-.8,0), F0=P(-3,0,0), F1=P(-8,3.5,0), F2=P(-8,0,0);
-  const tris = [[A,R,B],[A2,L,B2],[N,A,C],[A,B,C],[B,T,C],[T,B2,C],[B2,A2,C],[A2,N,C],[N,top,T],[N,low,T],[F0,F1,F2]];
+  const P = (x,y,z) => [x,y,z], mirror = ([x,y,z]) => [x,y,-z];
+  const N=P(12,0,0), T=P(-10,0,0), A=P(3,0,1.1), B=P(-9,0,1.1), top=P(2,1.3,0), low=P(1,-.8,0);
+  const wing=[P(4,0,1.1), P(-3,0,6.5), P(-4,0,1.1)], tail=[P(-6,0,1), P(-10,0,3.8), P(-10,0,1)];
+  const tris = [
+    [N,A,top],[A,B,top],[B,T,top],[N,A,low],[A,B,low],[B,T,low],
+    [N,mirror(A),top],[mirror(A),mirror(B),top],[mirror(B),T,top],[N,mirror(A),low],[mirror(A),mirror(B),low],[mirror(B),T,low],
+    wing, wing.map(mirror), tail, tail.map(mirror), [P(-4,0,0), P(-10,3.8,0), P(-10,0,0)]];
+  const turn = JET_TURN * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+  const turned = tris.map(t => t.map(([x,y,z]) => [x*cos - z*sin, y, x*sin + z*cos]));  // about the vertical axis
   const pos = [], nor = [];
-  for (const [a,b,c] of tris) {
+  for (const [a,b,c] of turned) {
     const u=b.map((v,i)=>v-a[i]), w=c.map((v,i)=>v-a[i]);
     let n=[u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]];
     const len=Math.hypot(...n)||1; n=n.map(v=>v/len);

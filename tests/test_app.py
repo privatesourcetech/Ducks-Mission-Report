@@ -1,8 +1,10 @@
 """python3 -m unittest discover tests"""
 
+import gzip
 import json
 import sys
 import tempfile
+import zipfile
 import threading
 import unittest
 import urllib.error
@@ -12,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import server  # noqa: E402
 import stats  # noqa: E402
+import tacview  # noqa: E402
 
 ENEMY = {"name": "Bandit-1", "type": "MiG-29A", "category": "plane", "friendly": False}
 
@@ -146,6 +149,70 @@ class StatsTest(unittest.TestCase):
         self.assertEqual((len(data["reports"]), data["duplicates"]), (2, []))
 
 
+ACMI = "\ufeffFileType=text/acmi/tacview\nFileVersion=2.2\n" + "\n".join([
+    "0,ReferenceTime=2010-06-01T04:30:01Z", "0,RecordingTime=2026-01-01T00:00:00.000Z",
+    "0,Title=test_mission", "0,Theater=DCSWorld.PersianGulf", "0,Comments=a\\,b\\",
+    "continued", "0,ReferenceLongitude=51", "0,ReferenceLatitude=21",
+    "#0.5", "1a,T=5|5|100|1|2|90|-9|-9|90,Type=Air+FixedWing,Name=F-16C,Pilot=Zed Tester,Color=Blue",
+    "2b,T=6|6|0|-5|-5,Type=Misc+Decoy+Chaff",
+    "#0.7", "1a,T=5.1|5.1|110",
+    "#3", "1a,T=5.2||120||||90",
+    "3c,T=6|6|5|7|8,Type=Ground+Vehicle,Name=Truck",
+    "#4", "-3c", "#9", "1a,T=5.3|5.3|130",
+])
+
+
+def write_recording(folder, name="rec.zip.acmi"):
+    with zipfile.ZipFile(Path(folder) / name, "w") as archive:
+        archive.writestr("x.txt.acmi", ACMI)
+
+
+class TacviewTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = temp.name
+
+    def test_tracks_are_absolute_and_carry_unchanged_fields(self):
+        write_recording(self.folder)
+        rec = tacview.parse(tacview.read_text(Path(self.folder) / "rec.zip.acmi"))
+        self.assertEqual((rec["title"], rec["theater"], rec["duration"]), ("test_mission", "PersianGulf", 9.0))
+        self.assertEqual([o["name"] for o in rec["objects"]], ["F-16C", "Truck"])  # chaff left out
+        jet, truck = rec["objects"]
+        self.assertEqual(jet["track"][0], [0.5, 56.0, 26.0, 100.0, 1.0, 2.0, 90.0])
+        self.assertEqual(jet["track"][1][:4], [3.0, 56.2, 26.1, 120.0])  # 0.7 s later: skipped, 3 s kept
+        self.assertEqual(jet["track"][1][4:], [1.0, 2.0, 90.0])  # attitude carried forward
+        self.assertEqual(jet["track"][-1][0], 9.0)  # the last position is never lost
+        self.assertEqual((truck["died"], len(truck["track"][0])), (4.0, 4))  # u|v are not attitude
+
+    def test_a_report_is_paired_with_the_recording_it_started_in(self):
+        report = {"file": "r.jsonl", "time": "2026-01-01T00:01:36Z", "reportT": 96,
+                  "missionFile": "test_mission", "end": 8}
+        rec = {"id": "rec", "title": "test_mission", "start": 1767225600.0, "duration": 9.0}
+        later = {**rec, "id": "other", "title": "other_mission"}
+        self.assertEqual(tacview.pair([report], [rec, later]), {"r.jsonl": "rec"})
+        self.assertEqual(tacview.pair([{**report, "time": "2026-01-01T00:20:00Z"}], [rec]), {})
+        self.assertEqual(tacview.pair([{**report, "end": 500}], [rec]), {})  # longer than the recording
+
+    def test_server_lists_and_serves_a_recording(self):
+        reports, tacview_dir, cache = (Path(self.folder) / n for n in ("r", "t", "c"))
+        for d in (reports, tacview_dir, cache):
+            d.mkdir()
+        write_recording(tacview_dir)
+        httpd = server.make_server(str(reports), 0, str(tacview_dir), str(cache), "tok")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        answer = urllib.request.urlopen(url + "/replay/rec.json", timeout=5)
+        self.assertEqual(answer.headers["Content-Encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(answer.read()))["title"], "test_mission")
+        self.assertTrue(any(cache.glob("*.json.gz")))
+        for bad in ("/replay/nope.json", "/replay/..%2Fr.json"):
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(url + bad, timeout=5)
+
+
 class ServerTest(unittest.TestCase):
     def test_scan_picks_up_new_files(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -160,7 +227,8 @@ class ServerTest(unittest.TestCase):
             self.assertNotIn('"Zed Tester"', get("/"))
             write_report(folder, "dmr-a.jsonl")
             self.assertNotIn('"Zed Tester"', get("/"))  # nothing changes until a scan
-            self.assertEqual(scan(), {"added": 1, "total": 1, "skipped": 0, "duplicates": 0})
+            self.assertEqual(scan(), {"added": 1, "total": 1, "skipped": 0, "duplicates": 0,
+                                      "recordings": 0, "paired": 0})
             self.assertIn('"Zed Tester"', get("/"))
             self.assertEqual(scan()["added"], 0)
             with self.assertRaises(urllib.error.HTTPError):

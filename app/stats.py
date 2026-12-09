@@ -113,7 +113,8 @@ def parse_report(path, records, alias, memory):
         "file": Path(path).name, "sessionId": None, "time": None, "theater": None,
         "mission": None, "result": None, "start": records[0].get("t", 0),
         "end": records[-1].get("t", 0),
-        "players": [], "objectives": [], "events": [], "crews": {},
+        "players": [], "objectives": [], "events": [], "crews": {}, "timeline": [],
+        "missionFile": None, "reportT": 0,
         "team": bundle(), "pilots": defaultdict(bundle),
     }
     team = report["team"]
@@ -121,22 +122,29 @@ def parse_report(path, records, alias, memory):
     unscored, grounded = memory["unscored"], memory["grounded"]
     airborne = memory["airborne"]  # front-seat names, as the records give them
     scrubbed = false_start(records)
+    seen_hits = set()
 
     for r in records:
         kind, t = r["type"], r.get("t", 0)
+        if kind == "report_start":
+            report["missionFile"], report["reportT"] = r.get("missionFile"), t
         if kind in ("report_start", "mission_script_start"):
             report["theater"] = r.get("theater") or report["theater"]
             report["time"] = r.get("time") or report["time"]
         elif kind == "mission_start":
             report["mission"], report["start"] = r.get("mission"), t
             report["result"] = "unfinished"
+            report["timeline"].append({"t": t, "type": "mission_start", "mission": r.get("mission")})
             for name in airborne:  # took off before the mission began
                 flew.update(n for n, _ in crew_of(name, t))
         elif kind == "mission_end":
             report["result"], report["end"] = r.get("result", "unfinished"), t
+            report["timeline"].append({"t": t, "type": "mission_end", "result": report["result"]})
         elif kind == "objective" and not scrubbed:
             done = r.get("result") == "completed"
             names = (r.get("contributors") if done else None) or r.get("players", [])
+            report["timeline"].append(
+                {"t": t, "type": "objective", "name": r.get("name"), "result": r.get("result")})
             report["objectives"].append({"t": t, "name": r.get("name"),
                                          "result": r.get("result"), "credit": with_crew(names)})
         if "player" not in r:
@@ -152,6 +160,18 @@ def parse_report(path, records, alias, memory):
             airborne.discard(r["player"])
         aircraft = r.get("aircraft", "Unknown")
         add, ride, prey, threat, weapon, base = counter(), counter(), None, None, None, None
+        target = r.get("target", {})
+        if (kind in ("shot", "kill", "death", "takeoff", "safe_landing")
+                or (kind == "hit" and r.get("kind") != "gun" and target.get("type") != "WIRE"
+                    and (r.get("weaponId"), target.get("name")) not in seen_hits)):
+            seen_hits.add((r.get("weaponId"), target.get("name")))
+            event = {
+                "t": t, "type": kind, "who": " + ".join(names), "player": shown(r["player"]),
+                "weapon": r.get("weapon"), "target": target.get("type"),
+                "targetName": target.get("name"), "friendly": bool(target.get("friendly")),
+                "place": r.get("place"), "cause": r.get("cause"),
+            }
+            report["timeline"].append({k: v for k, v in event.items() if v})
         place_type = r.get("placeType")
 
         # A sortie counts once the player has actually left the ground. An air start

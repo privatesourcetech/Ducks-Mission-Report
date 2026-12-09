@@ -20,6 +20,8 @@ output = HERE / (sys.argv[2] if len(sys.argv) > 2 else "ducks-mission-report.htm
 data = stats.load(folder)
 if not data["reports"]:
     sys.exit(f"No report files in {folder}")
+for report in data["reports"]:
+    report.pop("timeline")  # only the replay uses it
 data["label"] = "Mockup · sample data" if folder == SAMPLES else "Real flight data"
 blob = json.dumps(data).replace("<", "\\u003c")  # names cannot close the script tag
 page = (APP / "template.html").read_text(encoding="utf-8").replace("/*DATA*/null", blob)

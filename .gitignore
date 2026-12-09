@@ -4,3 +4,7 @@ data/
 reports/
 *.jsonl
 mockup/*.html
+.env
+*.acmi
+tacview/
+cache/

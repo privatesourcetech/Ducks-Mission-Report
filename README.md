@@ -9,6 +9,11 @@ reports folder and press **Scan for reports**.
 A repeated report is counted once, whatever it is named: an exact copy, or an earlier
 unfinished copy of a fuller file.
 
+A sortie counts once the player has left the ground. A mission and its objectives go on a
+pilot's record only if they were already airborne when it began or flew during it. A mission aborted or abandoned
+within 5 minutes, with no kill, loss or completed objective, is left out of the mission
+and objective counts.
+
 ## Run it
 
 ```

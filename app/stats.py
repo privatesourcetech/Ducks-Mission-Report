@@ -8,6 +8,8 @@ from collections import defaultdict
 from pathlib import Path
 
 AIR = ("plane", "helicopter")
+# A mission quit sooner than this, with nothing to show for it, was never really flown.
+FALSE_START_SECONDS = 5 * 60
 
 
 def read_records(path):
@@ -35,6 +37,26 @@ def bundle():
     }
 
 
+def session_memory():
+    """What one report file has to know from the earlier files of the same session."""
+    return {"unscored": defaultdict(list), "grounded": set(), "airborne": set()}
+
+
+def false_start(records):
+    """True for a mission quit almost at once: no kill, loss or completed objective."""
+    start = next((r.get("t", 0) for r in records if r["type"] == "mission_start"), None)
+    if start is None:
+        return False
+    end = next((r for r in records if r["type"] == "mission_end"), None)
+    if end and end.get("result") != "aborted":
+        return False
+    if (end or records[-1]).get("t", 0) - start >= FALSE_START_SECONDS:
+        return False
+    return not any(r["type"] in ("kill", "death")
+                   or (r["type"] == "objective" and r.get("result") == "completed")
+                   for r in records)
+
+
 def identities(files):
     """Pilots are their ucid; each is shown under the latest name they used."""
     latest, ids = {}, []
@@ -59,7 +81,7 @@ def identities(files):
     return aliases, list(latest.values())
 
 
-def parse_report(path, records, alias, unscored):
+def parse_report(path, records, alias, memory):
     rosters = sorted((r for r in records if r["type"] == "roster"), key=lambda r: r.get("t", 0))
     shown = lambda name: alias.get(name, name)
 
@@ -95,7 +117,10 @@ def parse_report(path, records, alias, unscored):
         "team": bundle(), "pilots": defaultdict(bundle),
     }
     team = report["team"]
-    flyers = set()
+    flew = set()  # who was in the air at some point of the mission
+    unscored, grounded = memory["unscored"], memory["grounded"]
+    airborne = memory["airborne"]  # front-seat names, as the records give them
+    scrubbed = false_start(records)
 
     for r in records:
         kind, t = r["type"], r.get("t", 0)
@@ -105,33 +130,40 @@ def parse_report(path, records, alias, unscored):
         elif kind == "mission_start":
             report["mission"], report["start"] = r.get("mission"), t
             report["result"] = "unfinished"
-            flyers.update(r.get("players", []))
+            for name in airborne:  # took off before the mission began
+                flew.update(n for n, _ in crew_of(name, t))
         elif kind == "mission_end":
             report["result"], report["end"] = r.get("result", "unfinished"), t
-            flyers.update(r.get("players", []))
-        elif kind == "objective":
+        elif kind == "objective" and not scrubbed:
             done = r.get("result") == "completed"
             names = (r.get("contributors") if done else None) or r.get("players", [])
-            credit = with_crew(names)
-            report["objectives"].append(
-                {"t": t, "name": r.get("name"), "result": r.get("result"), "credit": credit})
-            key = "objDone" if done else "objFailed"
-            team["t"][key] += 1
-            for name in credit:
-                report["pilots"][name]["t"][key] += 1
+            report["objectives"].append({"t": t, "name": r.get("name"),
+                                         "result": r.get("result"), "credit": with_crew(names)})
         if "player" not in r:
             continue
 
-        flyers.add(r["player"])
         crew = crew_of(r["player"], t)
         names = [name for name, _ in crew]
+        if kind == "takeoff" or (kind == "flight" and r.get("airSeconds", 0) > 0):
+            airborne.add(r["player"])
+            if report["result"] == "unfinished":  # the mission is running
+                flew.update(names)
+        elif kind in ("landing", "safe_landing", "death", "leave"):
+            airborne.discard(r["player"])
         aircraft = r.get("aircraft", "Unknown")
         add, ride, prey, threat, weapon, base = counter(), counter(), None, None, None, None
         place_type = r.get("placeType")
 
+        # A sortie counts once the player has actually left the ground. An air start
+        # has no takeoff, so time in the air counts too.
         if kind == "enter":
+            grounded.add(r["player"])
+        elif r["player"] in grounded and (
+                kind == "takeoff" or (kind == "flight" and r.get("airSeconds", 0) > 0)):
+            grounded.discard(r["player"])
             add["sorties"] = 1
-        elif kind == "takeoff":
+
+        if kind == "takeoff":
             add["takeoffs"] = ride["takeoffs"] = 1
             if r.get("place"):
                 base = (f"{r['place']}|{place_type or ''}", "takeoffs")
@@ -212,8 +244,16 @@ def parse_report(path, records, alias, unscored):
             record["kills"] += add["air"] + add["ground"]
             record["deaths"] += add["deaths"]
 
-    if report["mission"] and report["result"] != "start_failed":
-        report["players"] = with_crew(flyers)
+    flown = report["mission"] and report["result"] != "start_failed" and not scrubbed
+    for objective in report["objectives"]:
+        if flown:  # no credit or blame for a pilot who stayed on the ground
+            objective["credit"] = [n for n in objective["credit"] if n in flew]
+        key = "objDone" if objective["result"] == "completed" else "objFailed"
+        for stats in [team] + [report["pilots"][n] for n in objective["credit"]]:
+            stats["t"][key] += 1
+
+    if flown:
+        report["players"] = sorted(flew)
         for stats in [team] + [report["pilots"][n] for n in report["players"]]:
             stats["t"]["missions"] += 1
             if report["result"] in ("completed", "failed", "aborted"):
@@ -251,7 +291,7 @@ def load(folder):
         try:
             records = read_records(path)
             identities([records])
-            parse_report(path, records, {}, defaultdict(list))  # trial run: a damaged file fails here
+            parse_report(path, records, {}, session_memory())  # trial run: a damaged file fails here
         except Exception:
             skipped.append(path.name)
             continue
@@ -259,11 +299,11 @@ def load(folder):
     kept, duplicates = drop_duplicates(usable)
     paths, files = [p for p, _ in kept], [r for _, r in kept]
     aliases, pilots = identities(files)
-    reports, unscored = [], defaultdict(lambda: defaultdict(list))
+    reports, memory = [], defaultdict(session_memory)
     for path, records, alias in zip(paths, files, aliases):
         session = next((r.get("sessionId") for r in records if r["type"] == "report_start"), None)
         session = session or path.name
-        report = parse_report(path, records, alias, unscored[session])
+        report = parse_report(path, records, alias, memory[session])
         report["sessionId"] = session
         reports.append(report)
     return {"pilots": pilots, "reports": reports, "skipped": skipped, "duplicates": duplicates}

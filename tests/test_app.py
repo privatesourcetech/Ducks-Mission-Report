@@ -22,6 +22,7 @@ def write_report(folder, name, players=(), extra=()):
         {"type": "report_start", "t": 0, "sessionId": "s1", "time": "2026-01-01T00:00:00Z"},
         {"type": "roster", "t": 0, "players": list(players)},
         {"type": "mission_start", "t": 1, "mission": "test", "players": ["Zed Tester"]},
+        {"type": "takeoff", "t": 2, "player": "Zed Tester"},
         {"type": "shot", "t": 2, "player": "Zed Tester", "weapon": "AIM", "weaponId": "1"},
         {"type": "shot", "t": 3, "player": "Zed Tester", "weapon": "AIM", "weaponId": "2"},
         {"type": "hit", "t": 4, "player": "Zed Tester", "weapon": "AIM", "weaponId": "1", "target": ENEMY},
@@ -63,6 +64,52 @@ class StatsTest(unittest.TestCase):
         ])
         t = self.tally(stats.load(self.folder), "Zed Tester")
         self.assertEqual((t["shots"], t["hits"]), (3, 2))
+
+    def write(self, name, records):
+        start = {"type": "report_start", "t": 0, "sessionId": "s1"}
+        lines = "\n".join(json.dumps(r) for r in [start, *records])
+        (Path(self.folder) / name).write_text(lines, encoding="utf-8")
+
+    def test_sortie_needs_a_takeoff(self):
+        who = {"player": "Zed Tester", "t": 1}
+        self.write("dmr-1.jsonl", [{"type": "enter", **who}, {"type": "leave", **who},
+                                   {"type": "enter", **who}])
+        # takes off, lands and takes off again, in the session's next file: one sortie
+        self.write("dmr-2.jsonl", [{"type": "takeoff", **who}, {"type": "takeoff", **who}])
+        data = stats.load(self.folder)
+        self.assertEqual(sum(r["team"]["t"].get("sorties", 0) for r in data["reports"]), 1)
+
+    def test_quick_abort_does_not_count(self):
+        def mission(name, seconds, *extra):
+            self.write(name, [
+                {"type": "mission_start", "t": 10, "mission": name, "players": ["Zed Tester"]},
+                {"type": "objective", "t": 11, "result": "failed", "players": ["Zed Tester"]},
+                *extra,
+                {"type": "mission_end", "t": 10 + seconds, "result": "aborted",
+                 "players": ["Zed Tester"]}])
+        mission("dmr-1.jsonl", 60)
+        mission("dmr-2.jsonl", 600)
+        mission("dmr-3.jsonl", 60, {"type": "death", "t": 20, "player": "Zed Tester"})
+        quick, long, lost = (r["team"]["t"] for r in stats.load(self.folder)["reports"])
+        self.assertEqual((quick.get("missions", 0), quick.get("objFailed", 0)), (0, 0))
+        self.assertEqual((long["missions"], long["aborted"], lost["missions"]), (1, 1, 1))
+
+    def test_mission_counts_only_for_those_who_flew(self):
+        def event(kind, name, **more):
+            return {"type": kind, "t": 1, "player": name, **more}
+        everyone = ["Early", "Later", "Landed", "Parked"]
+        # before the mission: one stays up, one is back on the ground
+        self.write("dmr-1.jsonl", [event("takeoff", "Early"), event("takeoff", "Landed"),
+                                   event("landing", "Landed")])
+        self.write("dmr-2.jsonl", [
+            {"type": "mission_start", "t": 1, "mission": "m", "players": everyone},
+            event("takeoff", "Later"), event("enter", "Parked"),
+            {"type": "objective", "t": 2, "result": "failed", "players": everyone},
+            {"type": "mission_end", "t": 999, "result": "failed", "players": everyone}])
+        mission = stats.load(self.folder)["reports"][1]
+        self.assertEqual(mission["players"], ["Early", "Later"])
+        self.assertEqual(mission["objectives"][0]["credit"], ["Early", "Later"])
+        self.assertNotIn("missions", mission["pilots"]["Parked"]["t"])
 
     def test_back_seat_gets_the_same_credit(self):
         crew = [{"name": "Zed Tester", "ucid": "u1", "unitId": 7, "seat": 1},

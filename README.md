@@ -9,6 +9,15 @@ reports folder and press **Scan for reports**.
 A repeated report is counted once, whatever it is named: an exact copy, or an earlier
 unfinished copy of a fuller file.
 
+## Kills
+
+Kill targets are classed from `target.category`: aircraft and vehicles count as kills and
+are listed by type; soldiers (`infantry`) count as ground kills and get one "Infantry" line
+with a breakdown; map scenery (`structure`) never counts as a kill, K/D or score and shows
+only as "Structures". Reports from before 2026-12-09 are handled too: scenery is `other`
+with a bare-number name and no side (wires too), and soldiers are `ground` with a `Soldier…`
+type.
+
 ## 3D replay
 
 Tacview recordings (`Tacview-*.zip.acmi`, finished ones only) go in a second folder,

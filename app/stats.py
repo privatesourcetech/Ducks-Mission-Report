@@ -4,10 +4,13 @@ Format: Tools/DMR/FORMAT.md in the DUCKS DCS repository.
 """
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
 AIR = ("plane", "helicopter")
+# Soldier type names, for reports from before `infantry` existed (they said `ground`).
+SOLDIER = re.compile(r"^(Soldier|Infantry|Paratrooper)\b")
 # A mission quit sooner than this, with nothing to show for it, was never really flown.
 FALSE_START_SECONDS = 5 * 60
 
@@ -32,9 +35,26 @@ def counter():
 def bundle():
     """Everything counted for one pilot, or for the whole team, in one report."""
     return {
-        "t": counter(), "prey": counter(), "threats": counter(),
+        "t": counter(), "prey": counter(), "soldiers": counter(), "threats": counter(),
         "weapons": defaultdict(counter), "rides": defaultdict(counter), "bases": defaultdict(counter),
     }
+
+
+def target_class(target):
+    """What a kill or hit target is: air, ground, infantry or structure.
+
+    Structures are map scenery (buildings, wires, ramps). They are never unit kills.
+    Reports before 2026-12-09 call scenery `other`, with a bare number as its name and no
+    side, and call soldiers `ground`.
+    """
+    category = target.get("category")
+    if category == "structure" or target.get("type") == "WIRE":
+        return "structure"
+    if category == "other" and not target.get("side") and str(target.get("name", "")).isdigit():
+        return "structure"
+    if category == "infantry" or (category == "ground" and SOLDIER.match(target.get("type") or "")):
+        return "infantry"
+    return "air" if category in AIR else "ground"
 
 
 def session_memory():
@@ -52,7 +72,8 @@ def false_start(records):
         return False
     if (end or records[-1]).get("t", 0) - start >= FALSE_START_SECONDS:
         return False
-    return not any(r["type"] in ("kill", "death")
+    return not any((r["type"] == "kill" and target_class(r.get("target", {})) != "structure")
+                   or r["type"] == "death"
                    or (r["type"] == "objective" and r.get("result") == "completed")
                    for r in records)
 
@@ -160,9 +181,11 @@ def parse_report(path, records, alias, memory):
             airborne.discard(r["player"])
         aircraft = r.get("aircraft", "Unknown")
         add, ride, prey, threat, weapon, base = counter(), counter(), None, None, None, None
+        soldier = None
         target = r.get("target", {})
-        if (kind in ("shot", "kill", "death", "takeoff", "safe_landing")
-                or (kind == "hit" and r.get("kind") != "gun" and target.get("type") != "WIRE"
+        scenery = bool(target) and target_class(target) == "structure"
+        if not scenery and (kind in ("shot", "kill", "death", "takeoff", "safe_landing")
+                or (kind == "hit" and r.get("kind") != "gun"
                     and (r.get("weaponId"), target.get("name")) not in seen_hits)):
             seen_hits.add((r.get("weaponId"), target.get("name")))
             event = {
@@ -209,7 +232,7 @@ def parse_report(path, records, alias, memory):
         elif kind == "hit":
             if r.get("kind") == "gun":
                 add["gunHits"] = 1
-            elif r.get("target", {}).get("type") != "WIRE":
+            elif not scenery:
                 # Only a recorded shot can score, and only once: one weapon can hit many
                 # things, and cannon shells and fragments arrive as hits with no shot.
                 # The shot may be in an earlier report file of the same session.
@@ -220,22 +243,29 @@ def parse_report(path, records, alias, memory):
                     add["hits"] = 1
                     weapon = (unscored[key].pop(), "hits")
         elif kind == "kill":
-            target = r.get("target", {})
+            klass = target_class(target)
             friendly = bool(target.get("friendly"))
-            if friendly:
+            if klass == "structure":
+                add["structures"] = 1  # not a unit kill: no score, K/D, weapon or ride credit
+            elif friendly:
                 add["friendly"] = 1
             else:
-                add["air" if target.get("category") in AIR else "ground"] = 1
+                add["air" if klass == "air" else "ground"] = 1
                 ride["kills"] = 1
-                prey = target.get("type", "Unknown")
+                if klass == "infantry":
+                    add["infantry"] = 1
+                    soldier = target.get("type") or "Soldier"
+                else:
+                    prey = target.get("type", "Unknown")
                 if r.get("kind") == "gun":
                     add["gunKills"] = 1
                 else:
                     weapon = (r.get("weapon", "?"), "kills")
-            report["events"].append({
-                "t": t, "type": "kill", "crew": names, "weapon": r.get("weapon") or r.get("kind"),
-                "target": target.get("type", "Unknown"), "friendly": friendly,
-            })
+            if klass != "structure":
+                report["events"].append({
+                    "t": t, "type": "kill", "crew": names, "weapon": r.get("weapon") or r.get("kind"),
+                    "target": target.get("type", "Unknown"), "friendly": friendly,
+                })
         elif kind == "death":
             add["deaths"] = ride["deaths"] = 1
             add["ejections"] = int(r.get("cause") == "ejected")
@@ -248,6 +278,8 @@ def parse_report(path, records, alias, memory):
                 stats["t"][key] += value
             if prey:
                 stats["prey"][prey] += 1
+            if soldier:
+                stats["soldiers"][soldier] += 1
             if threat:
                 stats["threats"][threat] += 1
             if weapon:

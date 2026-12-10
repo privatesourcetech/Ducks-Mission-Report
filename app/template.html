@@ -57,6 +57,9 @@ svg text{fill:var(--dim);font-size:12px}
 .locked{opacity:.45}
 .progress{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:6px 0 2px}
 .progress div{height:100%;background:var(--accent)}
+.more{margin-top:8px}
+.more summary{cursor:pointer}
+.more .bar{margin:4px 0 4px 18px}
 .feed{list-style:none;padding:0;margin:10px 0 0;font-size:14px}
 .feed li{padding:3px 0;border-bottom:1px solid var(--line)}
 main.wide{max-width:none}
@@ -119,7 +122,7 @@ function add(a, b) {
   }
   return a;
 }
-const empty = () => ({t:{},prey:{},threats:{},weapons:{},rides:{},bases:{}});
+const empty = () => ({t:{},prey:{},soldiers:{},threats:{},weapons:{},rides:{},bases:{}});
 const roll = (reports, name) => reports.reduce((a,r) => {
   const b = name ? r.pilots[name] : r.team;
   return b ? add(a,b) : a;
@@ -145,6 +148,16 @@ function ranked(counts, barColor="#97a2b0") {
   const e = Object.entries(counts).sort((a,b)=>b[1]-a[1]), max = e[0]?.[1] || 1;
   return e.map(([k,v])=>`<div class="bar"><div>${esc(k)}</div><div class="track"><div class="fill" style="width:${100*v/max}%;background:${barColor}"></div></div><div class="num">${v}</div></div>`).join("") || `<div class="dim">Nothing yet.</div>`;
 }
+
+// "We destroyed": aircraft and vehicles by type, then one line each for infantry
+// (open it for the soldier types) and map structures. Structures are never kills.
+function destroyed(b, barColor) {
+  const extra = [];
+  if (b.t.infantry) extra.push(`<details class="more"><summary>🪖 Infantry: <b>${b.t.infantry}</b></summary>${ranked(b.soldiers, barColor)}</details>`);
+  if (b.t.structures) extra.push(`<div class="more">🏚️ Structures: <b>${b.t.structures}</b></div>`);
+  return (Object.keys(b.prey).length || !extra.length ? ranked(b.prey, barColor) : "") + extra.join("");
+}
+const structures = t => t.structures ? ` · ${t.structures} structures destroyed` : "";
 
 function lineChart(series, unit="") {
   const all = series.flatMap(s=>s.values).filter(v=>v!==null);
@@ -222,7 +235,7 @@ function overview() {
     ${tiles([
       [`${t.completed||0} / ${t.missions||0}`,"missions completed",`${t.failed||0} failed · ${t.aborted||0} aborted`],
       [`${t.objDone||0} / ${(t.objDone||0)+(t.objFailed||0)}`,"objectives completed"],
-      [kills(t),"enemies destroyed",`${t.air||0} air · ${t.ground||0} ground and sea`],
+      [kills(t),"enemies destroyed",`${t.air||0} air · ${t.ground||0} ground and sea${structures(t)}`],
       [t.deaths||0,"aircraft lost",`${t.ejections||0} ejections`],
       [t.safeLandings||0,"safe landings",`from ${t.takeoffs||0} takeoffs`],
       [hours(t.airSeconds),"in the air",`${Math.round((t.meters||0)/1000).toLocaleString()} km`],
@@ -272,7 +285,7 @@ function missionCard(m) {
   const t = m.team.t;
   return `<div class="card">
     <div class="row" style="justify-content:space-between;margin:0"><h3 style="font-size:18px;margin:0">${title(m.mission)}</h3>${pill(m.result)}</div>
-    <div class="dim">${map(m.theater)} · ${Math.round((m.end-m.start)/60)} min · ${(t.objDone||0)+(t.objFailed||0) ? `${t.objDone||0}/${(t.objDone||0)+(t.objFailed||0)} objectives` : "no objectives recorded"} · ${kills(t)} kills · ${t.deaths||0} lost</div>
+    <div class="dim">${map(m.theater)} · ${Math.round((m.end-m.start)/60)} min · ${(t.objDone||0)+(t.objFailed||0) ? `${t.objDone||0}/${(t.objDone||0)+(t.objFailed||0)} objectives` : "no objectives recorded"} · ${kills(t)} kills${structures(t)} · ${t.deaths||0} lost</div>
     <div class="row">🏅 <b>MVP</b> ${mvp?who(mvp):"–"}${PAIRS[m.file] ? ` <a href="${replayLink(PAIRS[m.file], m.file)}" style="margin-left:auto"><button>▶ 3D replay</button></a>` : ""}</div>
     ${timeline(m)}
     <details><summary class="dim">Full mission log (${feed.length})</summary><ul class="feed">${feed.map(e=>`<li><span class="dim">${clock(e.t)}</span> ${line(e)}</li>`).join("")}</ul></details>
@@ -309,7 +322,7 @@ function records() {
   MISSIONS.forEach(m=>{ const r = maps[m.theater||"Unknown"] ??= {n:0,done:0,kills:0,lost:0}; r.n++; r.done+=m.result==="completed"; r.kills+=kills(m.team.t); r.lost+=m.team.t.deaths||0; });
   return {html:`<h1>Team records</h1>
     ${head("Weapon locker","What works for us. Guns are counted in rounds, so they are left out.")}${table(["Weapon","Fired","Hit","Kills","Hit rate"],weaponRows(TEAM.weapons))}
-    <div class="grid"><div>${head("We destroyed")}<div class="card">${ranked(TEAM.prey)}</div></div><div>${head("Got us")}<div class="card">${ranked(TEAM.threats)}</div></div></div>
+    <div class="grid"><div>${head("We destroyed")}<div class="card">${destroyed(TEAM)}</div></div><div>${head("Got us")}<div class="card">${ranked(TEAM.threats)}</div></div></div>
     ${head("Crew chemistry","Two-seat pairings. Who should you fly with?")}${table(["Crew","Takeoffs","Kills","Losses","Kills per takeoff"],
       Object.entries(CREWS).sort((a,b)=>ratio(b[1].kills,b[1].takeoffs)-ratio(a[1].kills,a[1].takeoffs)).map(([k,c])=>[k.split(" + ").map(who).join(" + "),c.takeoffs||0,c.kills||0,c.deaths||0,ratio(c.kills,c.takeoffs).toFixed(1)]))}
     ${head("Maps")}${table(["Map","Missions","Completed","Kills in missions","Losses in missions"],Object.entries(maps).map(([k,r])=>[map(k),r.n,r.done,r.kills,r.lost]))}
@@ -386,7 +399,7 @@ function pilot(name) {
     ${tiles([
       [`${t.completed||0} / ${t.missions||0}`,"missions completed",`${t.failed||0} failed · ${t.aborted||0} aborted`],
       [t.objDone||0,"objectives completed",`${t.objFailed||0} failed`],
-      [kills(t),"kills",`${t.air||0} air · ${t.ground||0} ground and sea`],
+      [kills(t),"kills",`${t.air||0} air · ${t.ground||0} ground and sea${structures(t)}`],
       [kd(t),"kills per loss",`${t.deaths||0} lost · ${t.ejections||0} ejected`],
       [pct(t.hits,t.shots),"weapon accuracy",`${t.hits||0} of ${t.shots||0}`],
       [pct(t.gunHits,t.rounds),"gun accuracy",`${t.rounds||0} rounds`],
@@ -397,7 +410,7 @@ function pilot(name) {
     ${others.length ? `${head("Compare")}<div class="row">${dot(name)}${esc(name)} vs <select id="rival">${others.map(n=>`<option>${esc(n)}</option>`).join("")}</select></div><div class="card" id="duel"></div>` : ""}
     ${head("Aircraft and seats")}${table(["Aircraft","Seat","Time","Takeoffs","Kills","Losses"],rides)}
     ${head("Weapons")}${table(["Weapon","Fired","Hit","Kills","Hit rate"],weaponRows(b.weapons))}
-    <div class="grid"><div>${head("You destroyed")}<div class="card">${ranked(b.prey,color(name))}</div></div><div>${head("Got you")}<div class="card">${ranked(b.threats)}</div></div></div>
+    <div class="grid"><div>${head("You destroyed")}<div class="card">${destroyed(b,color(name))}</div></div><div>${head("Got you")}<div class="card">${ranked(b.threats)}</div></div></div>
     ${head("Badges")}<div class="tiles">${BADGES.map(([icon,label,goal,get,need])=>{
       const have = get(t);
       return `<div class="card ${have>=need?"":"locked"}">${icon} <b>${label}</b><div class="dim">${goal}</div><div class="progress"><div style="width:${Math.min(100,100*have/need)}%"></div></div><div class="dim">${Math.min(have,need)} / ${need}</div></div>`;

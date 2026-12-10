@@ -114,6 +114,31 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(mission["objectives"][0]["credit"], ["Early", "Later"])
         self.assertNotIn("missions", mission["pilots"]["Parked"]["t"])
 
+    def test_kill_categories(self):
+        def kill(**target):
+            return {"type": "kill", "t": 5, "player": "Zed Tester", "weapon": "M61", "target": target}
+        self.write("dmr-1.jsonl", [
+            {"type": "mission_start", "t": 1, "mission": "m", "players": ["Zed Tester"]},
+            {"type": "takeoff", "t": 2, "player": "Zed Tester"},
+            kill(category="plane", type="MiG-29A", name="A", side=1),
+            kill(category="ground", type="T-72B", name="B", side=1),
+            kill(category="infantry", type="Soldier M4", name="C", side=1),
+            kill(category="ground", type="Soldier RPG", name="D", side=1),  # an older report
+            kill(category="structure", name="75696001"),
+            kill(category="other", name="75696002"),  # an older report: scenery
+            kill(category="other", name="75696003", type="ROAD_RAMP_CRASH"),
+            kill(category="ground", type="Ural-375", name="E", side=2, friendly=True),
+            {"type": "mission_end", "t": 99, "result": "completed", "players": ["Zed Tester"]}])
+        report = stats.load(self.folder)["reports"][0]
+        for bundle in (report["team"], report["pilots"]["Zed Tester"]):
+            t = bundle["t"]
+            self.assertEqual((t["air"], t["ground"], t["infantry"], t["structures"], t["friendly"]),
+                             (1, 3, 2, 3, 1))
+            self.assertEqual(dict(bundle["prey"]), {"MiG-29A": 1, "T-72B": 1})
+            self.assertEqual(dict(bundle["soldiers"]), {"Soldier M4": 1, "Soldier RPG": 1})
+        self.assertEqual(len([e for e in report["events"] if e["type"] == "kill"]), 5)
+        self.assertEqual(len([e for e in report["timeline"] if e["type"] == "kill"]), 5)
+
     def test_back_seat_gets_the_same_credit(self):
         crew = [{"name": "Zed Tester", "ucid": "u1", "unitId": 7, "seat": 1},
                 {"name": "Goose", "ucid": "u2", "unitId": 7, "seat": 2}]

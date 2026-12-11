@@ -13,6 +13,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+FORMAT = 2  # bump when the parsed JSON changes: older cached recordings are parsed again
 MAX_TEXT_BYTES = 400 * 1024 * 1024  # a zip that unpacks to more than this is not a recording
 PAIR_TOLERANCE = 30  # seconds between a recording and a report starting together
 
@@ -84,7 +85,8 @@ def parse(text):
             continue
         obj = objects.setdefault(ident.lower(), {
             "id": ident.lower(), "type": "", "name": "", "pilot": "", "group": "", "color": "",
-            "born": round(now, 2), "died": None, "track": [], "at": [None] * 6, "last": None})
+            "born": round(now, 2), "died": None, "track": [], "at": [None] * 6, "last": None,
+            "ias": None, "aoa": None})
         for part in SPLIT.split(rest):
             key, _, value = part.partition("=")
             if key == "T":
@@ -96,6 +98,11 @@ def parse(text):
                         obj["at"][i] = float(field)
                 if fields[0] != "" or fields[1] != "" or (len(fields) > 2 and fields[2] != ""):
                     obj["moved"] = True
+            elif key in ("IAS", "AOA"):  # indicated airspeed in m/s, angle of attack in degrees
+                try:
+                    obj[key.lower()] = float(value)
+                except ValueError:
+                    pass
             elif key == "Type":
                 obj["type"] = value
             elif key == "Name":
@@ -135,21 +142,23 @@ def keep(obj, now, ref_lon, ref_lat):
         return
     obj["last"] = now
     obj.pop("pending", None)
-    obj["track"].append(point(obj["at"], now, ref_lon, ref_lat))
+    obj["track"].append(point(obj, now, ref_lon, ref_lat))
 
 
-def point(at, now, ref_lon, ref_lat):
-    lon, lat, alt, roll, pitch, yaw = at
-    out = [round(now, 1), round(ref_lon + lon, 5), round(ref_lat + lat, 5), round(alt or 0, 1)]
+def point(obj, now, ref_lon, ref_lat):
+    lon, lat, alt, roll, pitch, yaw = obj["at"]
+    out = [round(now, 1), round(ref_lon + lon, 6), round(ref_lat + lat, 6), round(alt or 0, 1)]
     if roll is not None or pitch is not None or yaw is not None:
         out += [round(roll or 0, 1), round(pitch or 0, 1), round(yaw or 0, 1)]
+        if category(obj["type"]) == "air":  # airspeed and angle of attack, null when the recording lacks them
+            out += [None if obj["ias"] is None else round(obj["ias"], 1), None if obj["aoa"] is None else round(obj["aoa"], 1)]
     return out
 
 
 def finish(obj, ref_lon, ref_lat):
     """Keep the last position of an object that was updated faster than we sample."""
     if "pending" in obj:
-        obj["track"].append(point(obj["at"], obj.pop("pending"), ref_lon, ref_lat))
+        obj["track"].append(point(obj, obj.pop("pending"), ref_lon, ref_lat))
 
 
 def to_bytes(recording):
@@ -164,7 +173,7 @@ def summary(path, recording):
         "id": Path(path).name.removesuffix(".zip.acmi"), "file": Path(path).name,
         "title": recording["title"], "theater": recording["theater"],
         "recorded": recording["recorded"], "start": recorded.timestamp() if recorded else None,
-        "duration": recording["duration"], "objects": len(recording["objects"]), "pilots": pilots,
+        "format": FORMAT, "duration": recording["duration"], "objects": len(recording["objects"]), "pilots": pilots,
     }
 
 

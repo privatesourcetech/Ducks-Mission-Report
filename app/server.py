@@ -49,9 +49,12 @@ class Library:
             cached = self.cache / (path.name + ".json.gz") if self.cache else None
             try:
                 meta = cached.with_suffix(".meta") if cached else None
+                summary = None
                 if meta and meta.exists() and cached.exists() and meta.stat().st_mtime >= path.stat().st_mtime:
                     summary = json.loads(meta.read_text())
-                else:
+                    if summary.get("format") != tacview.FORMAT:
+                        summary = None  # cached by an older parser
+                if summary is None:
                     recording = tacview.parse(tacview.read_text(path))
                     summary = tacview.summary(path, recording)
                     blob = gzip.compress(tacview.to_bytes(recording), 6)

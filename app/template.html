@@ -106,6 +106,7 @@ const nice = s => esc(String(s ?? "").replace(/_native_experimental$/,"").replac
 const title = s => nice(s).replace(/\b[a-z]/g, c => c.toUpperCase());
 const map = s => esc(String(s ?? "Unknown map").replace(/([a-z])([A-Z])/g,"$1 $2"));
 const day = s => new Date(s).toLocaleDateString(undefined,{month:"short",day:"numeric"});
+const mmss = t => `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,"0")}`;
 const kills = t => (t.air||0) + (t.ground||0);
 const pct = (a,b) => b ? Math.round(100*(a||0)/b) + "%" : "–";
 const ratio = (a,b) => b ? (a||0)/b : 0;
@@ -136,6 +137,7 @@ const SESSIONS = [...new Set(REPORTS.map(r=>r.sessionId))].map(id => {
 const MISSIONS = REPORTS.filter(r=>r.mission);
 const TEAM = roll(REPORTS);
 const LIFE = Object.fromEntries(NAMES.map(n=>[n, roll(REPORTS,n)]));
+for (const n of NAMES) { LIFE[n].t.bestAir = DATA.best?.[n]?.air || 0; LIFE[n].t.bestGun = DATA.best?.[n]?.gun || 0; }
 const CREWS = REPORTS.reduce((a,r)=>add(a,r.crews), {});
 
 // ---------- building blocks ----------
@@ -332,23 +334,33 @@ function records() {
 // ---------- awards ----------
 // Won per session (one evening): the best pilot that night, if they reach the minimum. Ties share.
 // [icon, name, rule shown to players, value, minimum, what they did]
+// The pilots aboard the first (non-friendly) unit kill of the session, in time order.
+function firstBlood(session) {
+  for (const report of session.reports) {
+    const kill = (report.events||[]).filter(e=>e.type==="kill" && !e.friendly).sort((a,b)=>a.t-b.t)[0];
+    if (kill) return kill.crew.map(pilot=>({pilot, did:`${kill.target} at ${mmss(kill.t)}`}));
+  }
+  return [];
+}
+
 const AWARDS = [
   ["🦅","Top Gun","Most air-to-air kills, at least 3",t=>t.air||0,3,t=>`${t.air} air kills`],
-  ["🚜","Tank Plinker","Most ground and sea kills, at least 4",t=>t.ground||0,4,t=>`${t.ground} ground and sea kills`],
+  ["🚜","Fury Road","Most vehicle and ship kills (soldiers do not count), at least 4",t=>(t.ground||0)-(t.infantry||0),4,t=>`${(t.ground||0)-(t.infantry||0)} vehicle and ship kills`],
+  ["🩸","First Blood","The first kill of the session, by anyone on the squadron",()=>0,0,()=>"",firstBlood],
   ["🎯","Sharpshooter","Best weapon accuracy, at least 75% from 5 or more weapons",t=>t.shots>=5?ratio(t.hits,t.shots):0,.75,t=>`${pct(t.hits,t.shots)} of ${t.shots}`],
-  ["📋","Mission Hero","Most objectives completed, at least 3",t=>t.objDone||0,3,t=>`${t.objDone} objectives`],
-  ["🛬","Always Comes Home","Landed safely from every takeoff, at least 2",t=>t.safeLandings===t.takeoffs?t.takeoffs||0:0,2,t=>`${t.safeLandings} of ${t.takeoffs} landed`],
-  ["⚓","Tailhooker","Most carrier landings, at least 2",t=>t.carrierLandings||0,2,t=>`${t.carrierLandings} carrier landings`],
-  ["🚿","Spray and Pray","Most cannon rounds fired, at least 100",t=>t.rounds||0,100,t=>`${t.rounds} rounds, ${t.gunHits||0} hits`],
+  ["📋","Iceman","Most objectives completed, at least 3",t=>t.objDone||0,3,t=>`${t.objDone} objectives`],
+  ["🛬","Boomerang","Landed safely from every takeoff, at least 2",t=>t.safeLandings===t.takeoffs?t.takeoffs||0:0,2,t=>`${t.safeLandings} of ${t.takeoffs} landed`],
+  ["🚿","John Wick","Most cannon rounds fired, at least 100",t=>t.rounds||0,100,t=>`${t.rounds} rounds, ${t.gunHits||0} hits`],
   ["🧲","Missile Magnet","Most aircraft lost, at least 2",t=>t.deaths||0,2,t=>`${t.deaths} aircraft lost`],
-  ["🪂","Frequent Jumper","Most ejections, at least 2",t=>t.ejections||0,2,t=>`${t.ejections} ejections`],
-  ["😬","Blue on Blue","Most friendly kills, at least 1",t=>t.friendly||0,1,t=>`${t.friendly} friendly kill(s)`],
+  ["🪂","Premature Eject-ulator","Most ejections, at least 2",t=>t.ejections||0,2,t=>`${t.ejections} ejections`],
+  ["😬","The Naked Gun","Most friendly kills, at least 1",t=>t.friendly||0,1,t=>`${t.friendly} friendly kill(s)`],
 ];
 // every award handed out so far, oldest session first
 const WINS = SESSIONS.flatMap(session => {
   const stats = session.pilots.map(n=>[n, roll(session.reports,n).t]);
   return AWARDS.flatMap(award => {
-    const [,,, get, min, say] = award;
+    const [,,, get, min, say, special] = award;
+    if (special) return special(session).map(({pilot, did}) => ({award, pilot, session, did}));
     const best = Math.max(0, ...stats.map(([,t])=>get(t)));
     return best >= min ? stats.filter(([,t])=>get(t)===best).map(([pilot,t])=>({award, pilot, session, did:say(t)})) : [];
   });
@@ -370,11 +382,15 @@ function awards() {
 
 // ---------- pilot page ----------
 const RANKS = [[0,"Egg"],[400,"Duckling"],[1000,"Fledgling"],[2000,"Mallard Ace"],[4000,"Wing Commander"],[8000,"Golden Goose"]];
-const BADGES = [
-  ["🩸","First Blood","1 kill",kills,1],["✈️","Ace","5 air kills",t=>t.air||0,5],["💥","Wrecking Crew","20 ground kills",t=>t.ground||0,20],
-  ["✅","Closer","15 objectives",t=>t.objDone||0,15],["🔫","Guns Guns Guns","3 gun kills",t=>t.gunKills||0,3],
-  ["⏱️","Frequent Flyer","3 hours aloft",t=>Math.floor((t.airSeconds||0)/360)/10,3],["🛬","Soft Landings","10 safe landings",t=>t.safeLandings||0,10],
-  ["⚓","Got Your Hook","1 carrier landing",t=>t.carrierLandings||0,1],
+const BADGES = [  // lifetime; "in one aircraft" means one spawn: landing and rearming are fine, respawning is not
+  ["✈️","Ace","5 air kills in one aircraft",t=>t.bestAir||0,5],
+  ["💥","Wrecking Crew","50 ground kills",t=>t.ground||0,50],
+  ["🏖️","Retirement","20 missions",t=>t.missions||0,20],
+  ["🔫","Guns Guns Guns","3 gun kills in one aircraft",t=>t.bestGun||0,3],
+  ["⏱️","Frequent Flyer","20 hours aloft",t=>Math.floor((t.airSeconds||0)/360)/10,20],
+  ["🩰","Twinkle Toes","20 safe landings",t=>t.safeLandings||0,20],
+  ["⚓","Hooker for Hire","1 carrier landing",t=>t.carrierLandings||0,1],
+  ["🪖","No Russian","500 soldiers killed",t=>t.infantry||0,500],
 ];
 const SEATS = {"F-14B":"RIO","F-14A-135-GR":"RIO","F-15ESE":"WSO","F-4E-45MC":"WSO","AH-64D_BLK_II":"CPG"};
 
@@ -454,7 +470,6 @@ const REPLAYS = DATA.replays || {}, PAIRS = DATA.pairs || {};
 const CESIUM = "https://cesium.com/downloads/cesiumjs/releases/1.130/Build/Cesium/";
 let LIVE3D = null;  // the open viewer; route() destroys it when you leave the page
 
-const mmss = t => `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,"0")}`;
 const replayLink = (id, file) => `#/replay/${encodeURIComponent(id)}${file?"/"+encodeURIComponent(file):""}`;
 
 function loadCesium() {
@@ -555,8 +570,45 @@ async function openReplay(id, r, startFile) {
   const tint = o => C.Color.fromCssColorString(o.cat==="weapon" ? "#ffd23f" : o.cat==="chute" ? "#ffffff" : SIDE[o.color] || "#c3cad3");
   const span = o => new C.TimeIntervalCollection([new C.TimeInterval({start:at(o.born), stop:at(o.died ?? rec.duration)})]);
   const cart = p => C.Cartesian3.fromDegrees(p[1], p[2], p[3]);
-  const names = new Map();  // pilot, name or group -> aircraft first, so DMR names find their object
-  const entities = [];
+  const names = new Map();  // pilot, name or group -> every object using it, so DMR names find the right flight
+  const seconds = () => C.JulianDate.secondsDifference(viewer.clock.currentTime, T0);
+
+  // Telemetry for the labels. Tacview gives airspeed (IAS, m/s) and angle of attack, never G, so G is the load
+  // factor worked out from how the velocity changes between track samples (specific force over 1 g).
+  const KT = 1.943844, G0 = 9.80665;
+  const sampleAt = (o, t) => {  // index of the last track point at or before t
+    const p = o.track; let i = o._i || 0;
+    if (i >= p.length || p[i][0] > t) i = 0;
+    while (i+1 < p.length && p[i+1][0] <= t) i++;
+    return o._i = i;
+  };
+  const velocity = (o, i) => {  // m/s between points i and i+1, or undefined when the gap is too long to trust
+    const p = o.track, dt = p[i+1][0] - p[i][0];
+    return dt > 0 && dt <= 5 ? C.Cartesian3.multiplyByScalar(C.Cartesian3.subtract(cart(p[i+1]), cart(p[i]), new C.Cartesian3()), 1/dt, new C.Cartesian3()) : undefined;
+  };
+  const loads = o => o._g || (o._g = (() => {
+    const p = o.track, raw = p.map(() => null);
+    for (let i = 1; i < p.length-1; i++) {
+      const a = velocity(o, i-1), b = velocity(o, i); if (!a || !b) continue;
+      const accel = C.Cartesian3.multiplyByScalar(C.Cartesian3.subtract(b, a, new C.Cartesian3()), 2/(p[i+1][0]-p[i-1][0]), new C.Cartesian3());
+      const up = C.Cartesian3.normalize(cart(p[i]), new C.Cartesian3());
+      raw[i] = C.Cartesian3.magnitude(C.Cartesian3.add(accel, C.Cartesian3.multiplyByScalar(up, G0, new C.Cartesian3()), new C.Cartesian3())) / G0;
+    }
+    return raw.map((g, i) => {  // three-point average takes out the rounding noise of the positions
+      const near = [raw[i-1], g, raw[i+1]].filter(x => x != null);
+      return near.length ? near.reduce((x, y) => x + y) / near.length : null;
+    });
+  })());
+  const readout = (o, t) => {
+    const i = sampleAt(o, t), p = o.track[i], parts = [];
+    let speed = p[7];  // m/s, indicated
+    if (speed == null && i+1 < o.track.length) { const v = velocity(o, i); if (v) speed = C.Cartesian3.magnitude(v); }
+    if (speed != null) parts.push(`${Math.round(speed * KT)} kt`);
+    const g = p.length >= 7 ? loads(o)[i] : null;
+    if (g != null) parts.push(`${g.toFixed(1)} G`);
+    if (p[8] != null) parts.push(`AOA ${Math.round(p[8])}°`);
+    return (o.pilot || o.name) + (parts.length ? "\n" + parts.join(" · ") : "");
+  };
   for (const o of rec.objects) {
     const pts = o.track;
     const position = pts.length === 1 ? new C.ConstantPositionProperty(cart(pts[0])) : new C.SampledPositionProperty();
@@ -570,7 +622,7 @@ async function openReplay(id, r, startFile) {
         entity.orientation = q;
       } else entity.orientation = new C.VelocityOrientationProperty(position);
       entity.model = {uri:jet, minimumPixelSize:30, maximumScale:30000, color:tint(o), colorBlendMode:C.ColorBlendMode.REPLACE};
-      entity.label = {text:o.pilot || o.name, font:"13px system-ui", pixelOffset:new C.Cartesian2(0,-24), fillColor:C.Color.WHITE,
+      entity.label = {text:new C.CallbackProperty(() => readout(o, seconds()), false), font:"13px system-ui", showBackground:true, backgroundColor:C.Color.BLACK.withAlpha(.45), verticalOrigin:C.VerticalOrigin.BOTTOM, pixelOffset:new C.Cartesian2(0,-22), disableDepthTestDistance:Number.POSITIVE_INFINITY, fillColor:C.Color.WHITE,
         outlineColor:C.Color.BLACK, outlineWidth:3, style:C.LabelStyle.FILL_AND_OUTLINE, distanceDisplayCondition:new C.DistanceDisplayCondition(0, 250000)};
       entity.path = {leadTime:0, trailTime:90, width:2, resolution:1, material:tint(o).withAlpha(.8)};
     } else if (o.cat === "weapon") {
@@ -580,8 +632,16 @@ async function openReplay(id, r, startFile) {
       entity.point = {pixelSize:o.cat==="chute"?6:5, color:tint(o), heightReference:o.cat==="ground"?C.HeightReference.CLAMP_TO_GROUND:C.HeightReference.NONE};
     }
     o.entity = viewer.entities.add(entity);
-    for (const key of [o.pilot, o.name, o.group]) if (key && (o.cat==="air" || !names.has(key))) names.set(key, o);
+    for (const key of new Set([o.pilot, o.name, o.group])) if (key) names.set(key, [...(names.get(key) || []), o]);
   }
+  const alive = (o, t) => o.born <= t && t <= (o.died ?? rec.duration);
+  const apart = (o, t) => alive(o, t) ? 0 : Math.min(Math.abs(o.born - t), Math.abs((o.died ?? rec.duration) - t));
+  const find = (key, t) => {  // the object a DMR name means at time t: one flying then, else the nearest in time
+    const list = names.get(key); if (!list) return undefined;
+    const now = list.filter(o => alive(o, t)), pool = now.length ? now : list;
+    const first = (pool.some(o => o.cat === "air") ? pool.filter(o => o.cat === "air") : pool);
+    return first.reduce((best, o) => apart(o, t) < apart(best, t) ? o : best);
+  };
 
   const where = (o, t) => {  // position of an object at time t, held at its last point after it is gone
     const p = o.track; if (t <= p[0][0]) return cart(p[0]);
@@ -595,7 +655,7 @@ async function openReplay(id, r, startFile) {
     shot:["🚀","#ffd23f",8,2,"player"], hit:["💥","#ff9f43",11,3,"targetName"], kill:["☠️","#ff4d4d",16,12,"targetName"]};
   const events = (r.events || []).slice();
   for (const e of events) {
-    const mark = EV[e.type], o = mark && names.get(e[mark[4]]);
+    const mark = EV[e.type], o = mark && find(e[mark[4]], e.t);
     if (!o) continue;
     viewer.entities.add({position: where(o, e.t), availability: new C.TimeIntervalCollection([new C.TimeInterval({start:at(e.t), stop:at(e.t+mark[3])})]),
       point:{pixelSize:mark[2], color:C.Color.fromCssColorString(mark[1]), outlineColor:C.Color.BLACK, outlineWidth:2, disableDepthTestDistance:Number.POSITIVE_INFINITY},
@@ -603,12 +663,75 @@ async function openReplay(id, r, startFile) {
   }
 
   // ----- controls -----
-  const aircraft = rec.objects.filter(o=>o.cat==="air");
-  const mine = aircraft.find(o=>NAMES.includes(o.pilot)) || aircraft[0];
+  // One follow entry per player name, however many flights they had; AI aircraft by callsign; vehicles one each.
+  const humans = new Set([...NAMES, ...events.map(e=>e.player).filter(Boolean)]);
+  const groups = new Map(), groupOf = new Map();
+  for (const o of rec.objects) {
+    if (o.cat !== "air" && o.cat !== "ground" && o.cat !== "sea") continue;
+    const human = o.cat === "air" && humans.has(o.pilot);
+    const key = human ? "p:"+o.pilot : o.cat === "air" ? "a:"+(o.pilot || o.name) : "v:"+o.id;
+    if (!groups.has(key)) groups.set(key, {key, rank: human ? 0 : o.cat === "air" ? 1 : 2, objs: [],
+      name: human ? o.pilot : o.cat === "air" ? (o.pilot || o.name) : o.name + (o.group && o.group !== o.name ? " · " + o.group : "")});
+    groups.get(key).objs.push(o); groupOf.set(o, groups.get(key));
+  }
+  for (const g of groups.values()) g.objs.sort((x, y) => x.born - y.born);
+  const ordered = [...groups.values()].sort((x, y) => x.rank - y.rank || x.name.localeCompare(y.name));
   const follow = $("#follow");
-  follow.innerHTML = `<option value="">Free camera</option>` + aircraft.map(o=>`<option value="${esc(o.id)}">Follow ${esc(o.pilot||o.name)}</option>`).join("");
-  const goTo = o => { follow.value = o ? o.id : ""; viewer.trackedEntity = o ? o.entity : undefined; if (o) o.entity.viewFrom = new C.Cartesian3(-70, -25, 22); };
-  follow.onchange = () => goTo(rec.objects.find(o=>o.id===follow.value));
+  const option = g => `<option value="${esc(g.key)}">${esc(g.name)}${g.objs.length > 1 && g.rank < 2 ? ` (${g.objs.length} flights)` : g.rank === 1 ? ` · ${esc(g.objs[0].name)}` : ""}</option>`;
+  follow.innerHTML = `<option value="">Free camera</option>` + ["Players", "AI aircraft", "Vehicles and ships"].map((label, rank) => {
+    const here = ordered.filter(g => g.rank === rank);
+    return here.length ? `<optgroup label="${label}">${here.map(option).join("")}</optgroup>` : "";
+  }).join("");
+
+  let followed = null, current = null;  // the group being followed and the flight the camera is on now
+  const lock = o => {  // switch to another flight of the same player, keeping the camera's distance and angle
+    const from = trackedAt(), keep = from ? offsetFrom(from) : new C.Cartesian3(-70, -25, 22);
+    current = o; o.entity.viewFrom = keep; viewer.trackedEntity = o.entity;
+  };
+  const trackedAt = () => viewer.trackedEntity?.position?.getValue(viewer.clock.currentTime);
+  const offsetFrom = p => {  // the camera's offset from p in the east-north-up frame, which is what viewFrom means
+    const frame = C.Transforms.eastNorthUpToFixedFrame(p);
+    return C.Matrix4.multiplyByPoint(C.Matrix4.inverseTransformation(frame, new C.Matrix4()), viewer.camera.positionWC, new C.Cartesian3());
+  };
+  const retarget = () => {
+    if (!followed) return;
+    const t = seconds(), now = followed.objs.find(o => alive(o, t));
+    const pick = now || followed.objs.filter(o => o.born <= t).pop() || followed.objs[0];
+    if (pick !== current) lock(pick);
+  };
+  const goTo = group => {
+    followed = group || null; current = null; follow.value = group ? group.key : "";
+    if (!group) { viewer.trackedEntity = undefined; return; }
+    const t = seconds(), pick = group.objs.find(o => alive(o, t)) || group.objs.filter(o => o.born <= t).pop() || group.objs[0];
+    pick.entity.viewFrom = group.rank === 2 ? new C.Cartesian3(-150, -50, 50) : new C.Cartesian3(-70, -25, 22);
+    current = pick; viewer.trackedEntity = pick.entity;
+  };
+  follow.onchange = () => goTo(groups.get(follow.value));
+  viewer.trackedEntityChanged.addEventListener(() => { if (!viewer.trackedEntity && followed) { followed = current = null; follow.value = ""; } });
+  const mine = ordered.find(g => g.rank === 0) || ordered.find(g => g.rank === 1);
+
+  // Smooth zoom: the wheel only adds to a pending amount, and each frame eases a share of it into the camera.
+  let spin = 0, anchor = null;
+  viewer.scene.screenSpaceCameraController.zoomEventTypes = [C.CameraEventType.RIGHT_DRAG, C.CameraEventType.PINCH];  // wheel is ours
+  viewer.scene.canvas.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    spin += ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1);
+    anchor = new C.Cartesian2(ev.offsetX, ev.offsetY);
+  }, {passive:false});
+  viewer.scene.preRender.addEventListener(() => {
+    if (Math.abs(spin) < .5) { spin = 0; return; }
+    const step = spin * .18; spin -= step;
+    const cam = viewer.camera, tracking = !!viewer.trackedEntity;
+    const ground = tracking ? 0 : (viewer.scene.globe.getHeight(cam.positionCartographic) ?? 0);
+    const centre = tracking && trackedAt();
+    const range = centre ? C.Cartesian3.distance(cam.positionWC, centre) : Math.max(1, cam.positionCartographic.height - ground);
+    const lowest = tracking ? 12 : 25, highest = tracking ? 400000 : 25000000;
+    let out = range * (Math.exp(step * .0015) - 1);  // metres to move away; negative zooms in. 100 notches = about 16%
+    out = Math.min(Math.max(out, lowest - range), highest - range);
+    if (!out) return;
+    const ray = !tracking && anchor && cam.getPickRay(anchor);
+    if (ray) cam.move(ray.direction, -out); else cam.zoomOut(out);
+  });
 
   const seek = $("#seek"), mission = r.reports.find(m=>m.file===startFile && m.mission);
   let from = 0, to = rec.duration;
@@ -634,7 +757,8 @@ async function openReplay(id, r, startFile) {
   }
   $("#evlist").onclick = ev => {
     const b = ev.target.closest(".ev"); if (!b) return;
-    const o = names.get(b.dataset.who); if (o && follow.value !== o.id) goTo(o);
+    const o = find(b.dataset.who, +b.dataset.t), group = o && groupOf.get(o);
+    if (group && follow.value !== group.key) goTo(group);
     jump(Math.max(from, +b.dataset.t - 4));
   };
   $("#chips").innerHTML = [["Whole recording",0,rec.duration,""], ...r.reports.filter(m=>m.mission).map(m=>[title(m.mission),m.start-10,m.end+10,m.file])]
@@ -657,6 +781,7 @@ async function openReplay(id, r, startFile) {
     const t = C.JulianDate.secondsDifference(c.currentTime, T0);
     seek.value = t; $("#clock").textContent = `${mmss(t)} / ${mmss(to)}`;
     play.textContent = c.shouldAnimate ? "❚❚ Pause" : "▶ Play";
+    retarget();
     let now = null; for (const b of $("#evlist").children) { const on = +b.dataset.t <= t; if (on) now = b; b.classList.remove("now"); }
     if (now) now.classList.add("now");
   });

@@ -139,6 +139,17 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len([e for e in report["events"] if e["type"] == "kill"]), 5)
         self.assertEqual(len([e for e in report["timeline"] if e["type"] == "kill"]), 5)
 
+    def test_best_aircraft_life(self):
+        def kill(unit, kind="missile", player="Zed Tester"):
+            return {"type": "kill", "t": 5, "player": player, "unitId": unit, "kind": kind,
+                    "target": {"category": "plane", "type": "MiG-29A", "name": "A", "side": 1}}
+        # one spawn (unit 1) spans two report files and a landing; the respawn (unit 2) starts over
+        self.write("dmr-1.jsonl", [kill(1), kill(1, "gun"), kill(1)])
+        self.write("dmr-2.jsonl", [kill(1, "gun"), {"type": "death", "t": 6, "player": "Zed Tester", "unitId": 1},
+                                   kill(2), kill(2), kill(2), kill(2)])
+        best = stats.load(self.folder)["best"]["Zed Tester"]
+        self.assertEqual((best["air"], best["gun"]), (4, 2))  # not 8 and 2: no adding across respawns
+
     def test_back_seat_gets_the_same_credit(self):
         crew = [{"name": "Zed Tester", "ucid": "u1", "unitId": 7, "seat": 1},
                 {"name": "Goose", "ucid": "u2", "unitId": 7, "seat": 2}]
@@ -181,7 +192,7 @@ ACMI = "\ufeffFileType=text/acmi/tacview\nFileVersion=2.2\n" + "\n".join([
     "#0.5", "1a,T=5|5|100|1|2|90|-9|-9|90,Type=Air+FixedWing,Name=F-16C,Pilot=Zed Tester,Color=Blue",
     "2b,T=6|6|0|-5|-5,Type=Misc+Decoy+Chaff",
     "#0.7", "1a,T=5.1|5.1|110",
-    "#3", "1a,T=5.2||120||||90",
+    "#3", "1a,T=5.2||120||||90,IAS=200.5,AOA=7.25",
     "3c,T=6|6|5|7|8,Type=Ground+Vehicle,Name=Truck",
     "#4", "-3c", "#9", "1a,T=5.3|5.3|130",
 ])
@@ -204,9 +215,9 @@ class TacviewTest(unittest.TestCase):
         self.assertEqual((rec["title"], rec["theater"], rec["duration"]), ("test_mission", "PersianGulf", 9.0))
         self.assertEqual([o["name"] for o in rec["objects"]], ["F-16C", "Truck"])  # chaff left out
         jet, truck = rec["objects"]
-        self.assertEqual(jet["track"][0], [0.5, 56.0, 26.0, 100.0, 1.0, 2.0, 90.0])
+        self.assertEqual(jet["track"][0], [0.5, 56.0, 26.0, 100.0, 1.0, 2.0, 90.0, None, None])  # no IAS or AOA yet
         self.assertEqual(jet["track"][1][:4], [3.0, 56.2, 26.1, 120.0])  # 0.7 s later: skipped, 3 s kept
-        self.assertEqual(jet["track"][1][4:], [1.0, 2.0, 90.0])  # attitude carried forward
+        self.assertEqual(jet["track"][1][4:], [1.0, 2.0, 90.0, 200.5, 7.2])  # attitude carried forward, IAS m/s and AOA degrees
         self.assertEqual(jet["track"][-1][0], 9.0)  # the last position is never lost
         self.assertEqual((truck["died"], len(truck["track"][0])), (4.0, 4))  # u|v are not attitude
 

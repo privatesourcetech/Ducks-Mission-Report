@@ -135,7 +135,7 @@ def parse_report(path, records, alias, memory):
         "mission": None, "result": None, "start": records[0].get("t", 0),
         "end": records[-1].get("t", 0),
         "players": [], "objectives": [], "events": [], "crews": {}, "timeline": [],
-        "missionFile": None, "reportT": 0,
+        "missionFile": None, "reportT": 0, "lives": defaultdict(lambda: defaultdict(counter)),
         "team": bundle(), "pilots": defaultdict(bundle),
     }
     team = report["team"]
@@ -261,6 +261,11 @@ def parse_report(path, records, alias, memory):
                     add["gunKills"] = 1
                 else:
                     weapon = (r.get("weapon", "?"), "kills")
+                # one aircraft life: a new spawn gets a new unitId, landing and rearming does not
+                for name in names:
+                    life = report["lives"][r.get("unitId", f"?{r['player']}")][name]
+                    life["air"] += klass == "air"
+                    life["gun"] += r.get("kind") == "gun"
             if klass != "structure":
                 report["events"].append({
                     "t": t, "type": "kill", "crew": names, "weapon": r.get("weapon") or r.get("kind"),
@@ -358,4 +363,17 @@ def load(folder):
         report = parse_report(path, records, alias, memory[session])
         report["sessionId"] = session
         reports.append(report)
-    return {"pilots": pilots, "reports": reports, "skipped": skipped, "duplicates": duplicates}
+    # Best single aircraft life per pilot, across all report files of a session.
+    best = defaultdict(counter)
+    lives = defaultdict(lambda: defaultdict(counter))
+    for report in reports:
+        for unit, crew in report.pop("lives").items():
+            for name, got in crew.items():
+                for key, value in got.items():
+                    lives[(report["sessionId"], unit)][name][key] += value
+    for crew in lives.values():
+        for name, got in crew.items():
+            for key, value in got.items():
+                best[name][key] = max(best[name][key], value)
+    return {"pilots": pilots, "reports": reports, "skipped": skipped, "duplicates": duplicates,
+            "best": best}
